@@ -1,0 +1,20 @@
+{
+  "id": "marked-for-fate",
+  "name": "marked-for-fate",
+  "title": "Marked for Fate",
+  "description": "Fate Link automation for dnd5e: spend Essence, mark a creature, add extra (1+E)d6 damage/healing, and ripple that extra to chosen targets until end of your next turn.",
+  "version": "1.1.1",
+  "authors": [
+    {
+      "name": "Austin"
+    }
+  ],
+  "compatibility": {
+    "minimum": "13",
+    "verified": "13"
+  },
+  "socket": true,
+  "esmodules": [
+    "scripts/marked-for-fate.js"
+  ]
+}
