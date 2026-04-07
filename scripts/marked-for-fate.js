@@ -36,7 +36,30 @@ const CONFIG = {
   oneActivePerCaster: true,
 
   // Token candidate list for ripple selection
-  excludeDeadTokens: false
+  excludeDeadTokens: false,
+
+  // VFX: Token Magic FX glow on primary target
+  primaryGlow: {
+    filterType: "glow",
+    filterId: "mff-primary-glow",
+    outerStrength: 4,
+    innerStrength: 0,
+    color: 0xFFD700,
+    quality: 0.5,
+    padding: 10,
+    animated: {
+      color: {
+        active: true,
+        loopDuration: 3000,
+        animType: "colorOscillation",
+        val1: 0xFFD700,
+        val2: 0x8B5CF6
+      }
+    }
+  },
+
+  // VFX: Sequencer persistent chain between primary ↔ secondaries (JB2A path)
+  chainFile: "jb2a.chain_lightning.primary.blue"
 };
 
 // ------------------ Internal update guard ------------------
@@ -114,6 +137,64 @@ function getSceneTokenCandidates({ excludeTokenIds = [] } = {}) {
   return cands;
 }
 
+// ------------------ VFX helpers (Token Magic FX + Sequencer) ------------------
+const VFX_CHAIN_ORIGIN_PREFIX = `${MODULE_ID}.chain`;
+
+async function applyFateVFX(primaryToken, secondaryTokens, castId) {
+  // Primary glow via Token Magic FX
+  if (typeof TokenMagic !== "undefined") {
+    try {
+      await TokenMagic.addFilters(primaryToken, [{ ...CONFIG.primaryGlow }]);
+    } catch (e) {
+      console.warn(`${MODULE_ID} | TMFX glow failed:`, e);
+    }
+  }
+
+  // Chain tethers via Sequencer (requires JB2A)
+  if (typeof Sequencer !== "undefined" && secondaryTokens.length) {
+    try {
+      for (const sec of secondaryTokens) {
+        new Sequence()
+          .effect()
+            .file(CONFIG.chainFile)
+            .attachTo(primaryToken)
+            .stretchTo(sec)
+            .persist()
+            .origin(`${VFX_CHAIN_ORIGIN_PREFIX}.${castId}`)
+            .fadeIn(500)
+            .fadeOut(500)
+          .play();
+      }
+    } catch (e) {
+      console.warn(`${MODULE_ID} | Sequencer chains failed:`, e);
+    }
+  }
+}
+
+async function removeFateVFX(primaryTokenUuid, castId) {
+  // Remove primary glow
+  if (typeof TokenMagic !== "undefined" && primaryTokenUuid) {
+    try {
+      const doc = await fromUuid(primaryTokenUuid);
+      const token = doc?.object;
+      if (token && TokenMagic.hasFilterId(token, CONFIG.primaryGlow.filterId)) {
+        await TokenMagic.deleteFilters(token, CONFIG.primaryGlow.filterId);
+      }
+    } catch (e) {
+      console.warn(`${MODULE_ID} | TMFX glow removal failed:`, e);
+    }
+  }
+
+  // Remove chain tethers
+  if (typeof Sequencer !== "undefined" && castId) {
+    try {
+      Sequencer.EffectManager.endEffects({ origin: `${VFX_CHAIN_ORIGIN_PREFIX}.${castId}` });
+    } catch (e) {
+      console.warn(`${MODULE_ID} | Sequencer chain removal failed:`, e);
+    }
+  }
+}
+
 // ------------------ Effect data / expiration ------------------
 function makeCastId() {
   return foundry.utils.randomID(16);
@@ -151,6 +232,11 @@ async function clearCasterLinks(casterActorId) {
   // GM-only: remove all effects created by this caster across all actors
   for (const a of game.actors.contents) {
     const fx = a.effects.filter(ef => ef.flags?.[MODULE_ID]?.fateLink?.casterActorId === casterActorId);
+    // Remove VFX before deleting the ActiveEffects
+    for (const ef of fx) {
+      const d = ef.flags?.[MODULE_ID]?.fateLink;
+      if (d?.role === "primary") await removeFateVFX(d.primaryTokenUuid, d.castId);
+    }
     if (fx.length) await a.deleteEmbeddedDocuments("ActiveEffect", fx.map(e => e.id), internalOptions());
   }
 }
@@ -233,6 +319,9 @@ async function applyPrimaryAndSecondaryEffectsGM({
   for (const tok of chosenRippleTokens) {
     await tok.actor.createEmbeddedDocuments("ActiveEffect", [secondaryEffectFor()], internalOptions());
   }
+
+  // Apply VFX: glow on primary, chains to secondaries
+  await applyFateVFX(primaryToken, chosenRippleTokens, castId);
 }
 
 // ------------------ Rolling / GM apply card ------------------
@@ -576,6 +665,7 @@ Hooks.on("preUpdateActor", async (actor, changes, options) => {
   const { effect, data } = fate;
 
   if (isEffectExpired(data)) {
+    await removeFateVFX(data.primaryTokenUuid, data.castId);
     await effect.delete(internalOptions());
     return;
   }
@@ -637,6 +727,7 @@ Hooks.on("updateCombat", async (combat, changes, options) => {
     for (const ef of getAllFateEffects(actor)) {
       const data = ef.flags?.[MODULE_ID]?.fateLink;
       if (data && isEffectExpired(data)) {
+        if (data.role === "primary") await removeFateVFX(data.primaryTokenUuid, data.castId);
         await ef.delete(internalOptions());
       }
     }
